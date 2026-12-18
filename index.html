@@ -46,11 +46,11 @@
   <section id="start">
     <p id="place"></p>
     <h2>Names, as you say them</h2>
-    <p class="muted">One per line, two to six. Use a nickname if you would say one. Nothing typed here is saved or sent.</p>
+    <p class="muted">One per line, two to six. Make one of them a nickname, such as Mom. Nothing typed here is saved or sent.</p>
     <textarea id="names" rows="4" autocapitalize="words" autocomplete="off"></textarea>
     <p id="starterror" class="bad"></p>
-    <button id="run1">Run 1: the microphone button</button>
-    <button id="run2" class="quiet">Run 2: only if Run 1 asks for it</button>
+    <button id="run3">Run 3: with the fix</button>
+    <button id="run2" class="quiet">Run 2: only if Run 3 asks for it</button>
   </section>
 
   <section id="reading" hidden>
@@ -98,13 +98,21 @@ const SCORES = [
   ["fifteen", "four", "fifty", "two", "one", "eight"],
 ];
 // Seconds to wait BEFORE each button reading: some close, some like real rounds.
-const WAITS = { 1: [0, 5, 5, 15, 30, 45, 5, 120, 10, 60, 10], 2: [0, 5, 10, 30, 60] };
-const KEYBOARD_READINGS = 2;      // at the end of Run 1
+const WAITS = { 3: [0, 5, 5, 20, 45, 5, 30, 5], 2: [0, 5, 10, 30, 60] };
+const KEYBOARD_READINGS = 1;      // at the end of Run 3
 const NOTES = {                   // by reading number, in either run
-  4: "Pause about two seconds between players, as if looking at their cards.",
-  6: "Say it quickly, with no pauses.",
+  3: "Pause about two seconds between players, as if looking at their cards.",
+  4: "Say it quickly, with no pauses.",
+  6: "First lock the phone with the side button, count to ten, and unlock it. Then tap, and read this aloud.",
+  7: "Pause about two seconds between players again.",
 };
-const LIMITS = { hear: 10000, whole: 30000, finish: 3000 };   // milliseconds
+const LIMITS = { hear: 5000, whole: 30000, finish: 3000, throwaway: 1500 };   // milliseconds
+
+// WHAT RUN 1 SHOWED (iOS 27.3): strict alternation. The session after one that
+// heard something is deaf, however long the wait; the session after a deaf one
+// that was stopped works. So `spent` remembers that the last session heard
+// something, and the next tap first burns a throwaway session.
+let spent = false;
 
 let run, names, readings, n, lastEnd, hiddenNotes;
 
@@ -115,7 +123,7 @@ const safari = () => (navigator.userAgent.match(/Version\/([\d.]+)/) || [, "unkn
 $("place").textContent = !Recognizer()
   ? "This browser has no speech recognition. Open the page in Safari on the iPhone."
   : standalone() ? `Opened from the Home Screen. Safari ${safari()}. Ready.`
-  : "This is an ordinary browser tab. Use Share, then Add to Home Screen, and open it from the new icon.";
+  : "This is a browser tab, not the Home Screen icon. Use Share, then Add to Home Screen, with Open as Web App turned on, and open it from the new icon.";
 $("place").className = Recognizer() && standalone() ? "" : "bad";
 
 function phraseFor(i) {
@@ -133,16 +141,17 @@ function begin(which) {
     return;
   }
   if (!Recognizer()) { $("starterror").textContent = $("place").textContent; return; }
+  if (!standalone() && !confirm("This is a browser tab, not the Home Screen icon. This run is about the icon. Run it here anyway?")) return;
   $("starterror").textContent = "";
   run = which; readings = []; n = 0; lastEnd = null; hiddenNotes = [];
   $("start").hidden = true; $("reading").hidden = false;
   nextReading();
 }
-$("run1").onclick = () => begin(1);
+$("run3").onclick = () => begin(3);
 $("run2").onclick = () => begin(2);
 
 const buttonReadings = () => WAITS[run].length;
-const total = () => buttonReadings() + (run === 1 ? KEYBOARD_READINGS : 0);
+const total = () => buttonReadings() + (run === 3 ? KEYBOARD_READINGS : 0);
 
 function nextReading() {
   if (n >= total()) { finish(); return; }
@@ -174,27 +183,53 @@ document.addEventListener("visibilitychange", () => {
 $("go").onclick = () => {
   $("go").disabled = true;
   $("heard").textContent = "";
-  if (run === 1) { listen(); return; }
-  // Run 2: a spoken word before every session, the workaround developers report.
+  const reading = {
+    asked: phraseFor(n), away: hiddenNotes.join(" "), tries: [], best: "", before: "",
+    gap: lastEnd === null ? null : Math.round((Date.now() - lastEnd) / 1000),
+  };
+  hiddenNotes = [];
+  const ready = note => { reading.before = note; listen(reading); };
+  if (run === 2) { speakFirst(ready); return; }
+  if (spent) { throwaway(ready); return; }
+  ready("");
+};
+
+// Run 2: a spoken word before every session, the workaround developers report.
+function speakFirst(ready) {
   $("go").textContent = "Speaking first…";
   const word = new SpeechSynthesisUtterance("Scores");
   word.lang = "en-US";
   let started = false;
-  const once = how => { if (!started) { started = true; listen(how); } };
+  const once = how => { if (!started) { started = true; ready(how); } };
   word.onend = () => once("prompt ended");
   word.onerror = e => once(`prompt error ${e.error}`);
   setTimeout(() => once("prompt never ended"), 4000);
   speechSynthesis.speak(word);
-};
+}
 
-function listen(promptNote) {
+// Run 3: open a session and stop it at once, to clear the deaf one out.
+function throwaway(ready) {
+  $("go").textContent = "Starting…";
   const t0 = Date.now();
-  const rec = {
-    asked: phraseFor(n), gap: lastEnd === null ? null : Math.round((t0 - lastEnd) / 1000),
-    away: hiddenNotes.join(" "), events: [], best: "", others: [], error: "", cut: false,
+  const r = new (Recognizer())();
+  r.lang = "en-US"; r.continuous = false;
+  let over = false;
+  const done = how => {
+    if (over) return;
+    over = true; clearTimeout(timer); spent = false;
+    ready(`throwaway ${how} ${Date.now() - t0}`);
   };
-  if (promptNote) rec.events.push(promptNote);
-  hiddenNotes = [];
+  const timer = setTimeout(() => done("never ended"), LIMITS.throwaway);
+  r.onaudiostart = () => r.stop();
+  r.onend = () => done("ended");
+  try { r.start(); } catch (e) { done(`threw ${e.message}`); }
+}
+
+// One session. A deaf one is stopped, and the first time that happens the page
+// listens again by itself, without a new tap.
+function listen(reading) {
+  const t0 = Date.now();
+  const rec = { events: [], best: "", others: [], error: "", cut: false };
   const seen = new Set();
   const mark = name => { if (!seen.has(name)) { seen.add(name); rec.events.push(`${name} ${Date.now() - t0}`); } };
 
@@ -205,14 +240,21 @@ function listen(promptNote) {
   const close = () => {
     if (closed) return;
     closed = true; timers.forEach(clearTimeout);
-    lastEnd = Date.now();
-    readings.push(rec);
+    lastEnd = Date.now(); spent = rec.best !== "";
+    reading.tries.push(rec);
+    if (!rec.best && reading.tries.length < 2) {
+      $("heard").textContent = "I did not hear that. Say it again now.";
+      $("heard").className = "bad";
+      listen(reading);
+      return;
+    }
+    reading.best = rec.best;
+    readings.push(reading);
     $("heard").textContent = rec.best ? `Heard: ${rec.best}` : `Heard nothing${rec.error ? ` (${rec.error})` : ""}.`;
     $("heard").className = rec.best ? "" : "bad";
     n += 1;
     nextReading();
   };
-  // stop() only when the session is stuck: cutting one is itself a suspect.
   const cut = why => {
     if (closed) return;
     rec.cut = true; mark(`cut (${why})`);
@@ -222,6 +264,10 @@ function listen(promptNote) {
   for (const name of ["start", "audiostart", "soundstart", "speechstart", "speechend", "audioend"])
     r.addEventListener(name, () => mark(name));
   r.onstart = () => { $("go").textContent = "Listening…"; };
+  // Timed from audiostart, so a permission question does not use up the time.
+  r.onaudiostart = () => timers.push(setTimeout(() => {
+    if (!seen.has("result") && !seen.has("speechstart")) cut("heard nothing");
+  }, LIMITS.hear));
   r.onresult = ev => {
     mark("result");
     const lists = [...ev.results];
@@ -235,7 +281,6 @@ function listen(promptNote) {
   };
   r.onerror = ev => { mark("error"); rec.error = ev.error + (ev.message ? `: ${ev.message}` : ""); };
   r.onend = () => { mark("end"); close(); };
-  timers.push(setTimeout(() => { if (!seen.has("result") && !seen.has("speechstart")) cut("heard nothing"); }, LIMITS.hear));
   timers.push(setTimeout(() => cut("too long"), LIMITS.whole));
   $("go").textContent = "Starting…";
   try { r.start(); } catch (e) { rec.error = e.message; close(); }
@@ -252,21 +297,25 @@ $("keydone").onclick = () => {
 function finish() {
   const spoken = readings.filter(r => !r.keyboard);
   const deaf = spoken.filter(r => !r.best).length;
+  const first = spoken.filter(r => r.tries[0].best).length;
   $("reading").hidden = true; $("end").hidden = false;
-  $("verdict").textContent = `Heard ${spoken.length - deaf} of ${spoken.length} by the button`;
-  $("next").textContent = run === 1 && deaf
+  $("verdict").textContent = `Heard ${spoken.length - deaf} of ${spoken.length} by the button, ${first} at the first try`;
+  $("next").textContent = run === 3 && deaf
     ? "Copy the results and paste them into the session. Then quit this app in the App Switcher, open it again, and do Run 2."
     : "Copy the results and paste them into the session. That is all; no more runs are needed.";
   $("report").value = [
     `Voice Trial, Run ${run}, ${new Date().toLocaleString("en-US")}`,
     `Safari ${safari()}; Home Screen: ${standalone() ? "yes" : "no"}; page of ${document.lastModified}`,
+    $("verdict").textContent,
     ...readings.flatMap((r, i) => ["",
       `${i + 1}. ASKED ${r.asked}`,
-      `   HEARD ${r.best || "(nothing)"}`,
-      ...(r.keyboard ? ["   by the keyboard's microphone"] : [
-        ...(r.others.length ? [`   OTHERS ${r.others.join(" | ")}`] : []),
-        `   gap ${r.gap === null ? "first" : r.gap + " s"}${r.away ? `; app ${r.away}` : ""}${r.cut ? "; cut" : ""}${r.error ? `; error ${r.error}` : ""}`,
-        `   ${r.events.join(", ")}`,
+      ...(r.keyboard ? [`   HEARD ${r.best || "(nothing)"}`, "   by the keyboard's microphone"] : [
+        `   gap ${r.gap === null ? "first" : r.gap + " s"}${r.away ? `; app ${r.away}` : ""}${r.before ? `; ${r.before}` : ""}`,
+        ...r.tries.flatMap((t, k) => [
+          `   TRY ${k + 1} HEARD ${t.best || "(nothing)"}`,
+          ...(t.others.length ? [`      OTHERS ${t.others.join(" | ")}`] : []),
+          `      ${t.events.join(", ")}${t.cut ? "; cut" : ""}${t.error ? `; error ${t.error}` : ""}`,
+        ]),
       ])]),
   ].join("\n");
 }
