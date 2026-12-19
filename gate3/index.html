@@ -1,0 +1,808 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Three Thirteen">
+<!-- ?v=2 busts the cached copy of the previous icon. Bump it whenever the
+     icon artwork changes, or devices keep showing the old one. -->
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=2">
+<link rel="icon" href="apple-touch-icon.png?v=2">
+<title>Three Thirteen</title>
+<!--
+  Three Thirteen — standalone browser app (GitHub Pages).
+
+  THE SAME UI AS THE LAN APP, WITH THE SERVER REMOVED. The root index.html in
+  this repository is a thin client that talks to web_three_thirteen.py over a
+  JSON API. This page keeps that markup, styling and rendering almost verbatim,
+  but calls the ported engine in three-thirteen.js directly. There is no fetch,
+  no server, and no Mac involved.
+
+  Two things the LAN app needs that this one deliberately does NOT have:
+
+    * The 3-second polling refresh. It existed so your Mac and your phone could
+      watch one shared game on the server. Here the game lives in this browser
+      alone, so there is nothing to poll and nothing that can change behind your
+      back. Removing it is the whole point of the design.
+
+    * A server-held "current game". State lives in this page, and saved games
+      live in this browser's localStorage.
+
+  Mainframe analogy: the LAN app is a 3270 talking to a shared region. This is
+  the same screen with the program running locally.
+-->
+<style>
+  :root {
+    --bg: #f5f3ee; --card: #ffffff; --ink: #1c1c1c; --muted: #6b6b6b;
+    --line: #d8d4cb; --accent: #1a6b4a; --accent-ink: #ffffff;
+    --star: #b5822a; --leader: #e8f3ed;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181a; --card: #1f2225; --ink: #eceae6; --muted: #9a9a94;
+      --line: #35393d; --accent: #3fa87c; --accent-ink: #10130f;
+      --star: #d9a24a; --leader: #23372d;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 1rem; background: var(--bg); color: var(--ink);
+    font: 16px/1.45 -apple-system, "Helvetica Neue", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; display: grid; gap: 1rem; }
+  main > * { min-width: 0; }  /* let cards shrink below the table's natural width */
+  h1 { font-size: 1.35rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 0 0 .6rem; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 10px; padding: 1rem;
+  }
+  label { display: block; font-size: .85rem; color: var(--muted); margin: .5rem 0 .15rem; }
+  input[type=text], input[type=number], select {
+    width: 100%; padding: .5rem .6rem; font-size: 1rem;
+    border: 1px solid var(--line); border-radius: 7px;
+    background: var(--bg); color: var(--ink);
+  }
+  button {
+    padding: .6rem 1rem; font-size: 1rem; border: 0; border-radius: 8px;
+    background: var(--accent); color: var(--accent-ink); cursor: pointer;
+  }
+  button.quiet { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  .row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+  .gridwrap { overflow-x: auto; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; width: 100%; }
+  th, td { border: 1px solid var(--line); padding: .3rem .45rem; text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; font-weight: 600; }
+  thead th { background: var(--bg); }
+  td.star { color: var(--star); font-weight: 700; }
+  tr.leader td { background: var(--leader); }
+  td.total { font-weight: 700; }
+  .muted { color: var(--muted); font-size: .85rem; }
+  #error { color: #c03a2b; min-height: 1.2em; font-size: .9rem; }
+  .scorerow { display: grid; grid-template-columns: 1fr 6rem; gap: .5rem; align-items: center; margin: .3rem 0; }
+  ol { margin: .3rem 0 0 1.2rem; padding: 0; }
+  .hidden { display: none; }
+  .bad { color: #c03a2b; font-size: .9rem; }
+  .said { font-size: .9rem; }
+  /* A second quick tap must not zoom the page: it pushed the score boxes off
+     the screen. Pinching still zooms. */
+  button, input, select, summary { touch-action: manipulation; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Three Thirteen &mdash; Score Recorder</h1>
+  <div id="error"></div>
+
+  <!-- New game -->
+  <section class="card" id="setup">
+    <h2>New game</h2>
+    <label for="names">Player full names (one per line, at least 2)</label>
+    <textarea id="names" rows="4" style="width:100%;font:inherit;padding:.5rem .6rem;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink)"></textarea>
+    <label for="ace">Ace ruleset</label>
+    <select id="ace">
+      <option value="1">Ace = 1, runs low only (A-2-3)</option>
+      <option value="10">Ace = 10, runs low only</option>
+      <option value="10both">Ace = 10, runs high or low</option>
+      <option value="15">Ace = 15, runs high or low (Q-K-A)</option>
+    </select>
+    <div class="row" style="margin-top:.8rem">
+      <button id="start">Start game</button>
+      <span class="muted" id="prefillmsg"></span>
+    </div>
+  </section>
+
+
+  <!-- Round entry — first, because it is what you picked the phone up to do. -->
+  <section class="card hidden" id="entry">
+    <h2>Record round <span id="roundlabel"></span></h2>
+    <label for="round">Cards dealt</label>
+    <select id="round"></select>
+    <p class="muted" id="dealer"></p>
+    <label for="winner">Who went out first? (scores 0*)</label>
+    <select id="winner"></select>
+    <div id="scoreinputs"></div>
+    <div class="row" style="margin-top:.8rem">
+      <button id="record">Record round</button>
+      <span class="bad" id="entryerr" role="alert"></span>
+      <span class="said" id="entrymsg" role="status"></span>
+    </div>
+  </section>
+
+  <!-- Standings — its own card, sitting between round entry and the grid.
+       It used to live INSIDE the Scoresheet card, which forced it below the
+       grid. But the standings are what the table actually listens for the
+       moment a round is recorded; the grid is consulted later, and mostly
+       just to count who went out first. Hence the running order:
+       Record round -> Standings -> Scoresheet. -->
+  <section class="card hidden" id="standingscard">
+    <h2>Standings <span class="muted" style="font-weight:400">&mdash; lowest total wins</span></h2>
+    <div id="standings"></div>
+  </section>
+
+  <!-- Scoresheet -->
+  <section class="card hidden" id="sheet">
+    <h2>Scoresheet</h2>
+    <div class="gridwrap"><table id="grid"></table></div>
+    <p class="muted" id="ruleset"></p>
+    <p class="muted">* = went out first that round &middot; low total wins</p>
+    <div class="row" style="margin-top:.8rem">
+      <button class="quiet" id="save">Save game</button>
+      <button class="quiet" id="newgame">New game</button>
+      <span class="muted" id="savemsg"></span>
+    </div>
+    <!-- Fix a round. Two separate operations, because they are genuinely
+         different things:
+
+           * Change a score  — any non-winner's number.
+           * Change who went out first — moves the 0*. This needs a fact the
+             game never captured: what the previously-marked player was
+             actually holding. Their 0 was a RULE (going out means zero), not
+             a measurement, so it has to be supplied, not derived.
+
+         The winner is deliberately absent from the "change a score" list: you
+         cannot give a starred player a non-zero score without contradicting
+         the star. Move the star first, and this control asks for the number. -->
+    <details style="margin-top:.8rem">
+      <summary class="muted" style="cursor:pointer">Fix a round</summary>
+
+      <p class="muted" style="margin:.7rem 0 .2rem"><b>Change a score</b></p>
+      <div class="row">
+        <select id="editround" style="width:auto"></select>
+        <select id="editplayer" style="width:auto"></select>
+        <input type="number" id="editscore" min="0" placeholder="new score"
+               inputmode="numeric" style="width:7rem">
+        <button class="quiet" id="applyedit">Apply</button>
+      </div>
+
+      <p class="muted" style="margin:1rem 0 .2rem"><b>Change who went out first (the 0*)</b></p>
+      <div class="row">
+        <select id="winround" style="width:auto"></select>
+        <select id="winplayer" style="width:auto"></select>
+        <input type="number" id="winoldscore" min="0" inputmode="numeric" style="width:9rem">
+        <button class="quiet" id="applywinner">Apply</button>
+      </div>
+      <p class="muted" id="winnote" style="margin:.35rem 0 0"></p>
+      <p class="bad" id="fixerr" role="alert" style="margin:.6rem 0 0"></p>
+      <p class="said" id="fixmsg" role="status" style="margin:.35rem 0 0"></p>
+    </details>
+  </section>
+
+  <!-- Saved games (the terminal's [l]ist / [v]iew / [d]elete menu).
+       Reachable AT ALL TIMES, including mid-game. The terminal's menu is modal,
+       so [l]ist / [v]iew / [d]elete are always available; the first web version
+       collapsed that menu into "show whatever is not the current game", which
+       quietly made the history unreachable while playing — and hid it at the
+       very moment a finished game auto-saves. Here it is merely COLLAPSED
+       during a game, using the same disclosure pattern as "Edit a score". -->
+  <section class="card" id="saved">
+    <details id="savedwrap">
+      <summary style="cursor:pointer;font-size:1rem;font-weight:600">Saved games</summary>
+      <div style="margin-top:.6rem">
+        <div id="gamelist" class="muted">Loading&hellip;</div>
+        <div id="viewer" class="hidden" style="margin-top:.8rem">
+          <h2 id="viewertitle"></h2>
+          <div class="gridwrap"><table id="viewergrid"></table></div>
+          <p class="muted" id="viewerruleset"></p>
+          <div class="row" style="margin-top:.6rem">
+            <button class="quiet" id="closeviewer">Close</button>
+            <button class="quiet" id="rematch">Play again with these players</button>
+          </div>
+        </div>
+        <p class="muted" style="margin-top:.8rem">
+          Games are stored in this browser only. Another device keeps its own.
+        </p>
+      </div>
+    </details>
+  </section>
+
+  <!-- Build stamp.
+       Derived from document.lastModified, NOT from a hardcoded string. Two
+       reasons that matters:
+
+         1. Nothing has to be remembered. A hardcoded version is only correct
+            until someone forgets to bump it, and a stamp that lies is worse
+            than no stamp.
+
+         2. It reports the copy you are ACTUALLY RUNNING. document.lastModified
+            is the Last-Modified header of the page this browser loaded — so if
+            Safari served a stale cached copy, this shows the OLD date. That is
+            precisely the question being answered: "did my app update?"
+
+       Caveat: it tracks index.html only. A publish that changed nothing but a
+       .js file would leave the stamp where it was. -->
+  <p class="muted" style="text-align:center;margin:.2rem 0 0"><span id="build"></span><span id="offline"></span></p>
+</main>
+
+<!-- ?v=2: the version before the offline copy loaded these without it. Safari
+     may reuse a script for a while, and once ran this page with the old ones.
+     From here on sw.js keeps the files of a version together. -->
+<script src="three-thirteen.js?v=2"></script>
+<script src="saved-games.js?v=2"></script>
+<script>
+let sheet = null;        // the live ScoreSheet, or null between games
+let state = null;        // the flat snapshot the rendering code reads
+let savedAs = null;      // the key a finished game was saved under, else null
+let prevActive = null;   // last active/inactive state, so show() can spot changes
+
+const $ = id => document.getElementById(id);
+const err = msg => { $("error").textContent = msg || ""; };
+const say = (id, msg) => { $(id).textContent = msg || ""; };
+// Names and handles go into the page as text, never as markup. A nickname
+// typed in quotes once cut a player's handle short, and no round of that game
+// could be entered.
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// Flatten a ScoreSheet into the shape the rendering code below expects. This
+// is the local stand-in for the server's sheet_dict(): same keys, same values,
+// no network. Keeping the shape identical is what let the UI come across from
+// the LAN app almost untouched.
+function snapshot(sh) {
+  const display = sh.displayNames();
+  const scores = {}, totals = {}, winners = {};
+  for (const p of sh.players) {
+    scores[p.pnx] = {};
+    for (const r of ROUNDS) scores[p.pnx][r] = sh.scores[p.pnx][r];
+    totals[p.pnx] = sh.total(p.pnx);
+  }
+  for (const r of ROUNDS) winners[r] = sh.winners[r];
+  return {
+    active: true,
+    rounds: ROUNDS,
+    players: sh.players.map(p => ({ pnx: p.pnx, name: p.playerId, display: display[p.pnx] })),
+    scores, totals, winners,
+    standings: sh.standings().map(([pnx, total]) => ({ pnx, total })),
+    leader: sh.leader(),
+    ruleset: sh.ruleset.describe(),
+  };
+}
+
+// Build the scoresheet table for any game snapshot (current or saved) — the
+// same shape the terminal's render() prints.
+function gridHTML(st) {
+  let html = "<thead><tr><th>PN/RND</th>";
+  for (const r of st.rounds) html += `<th>${r}</th>`;
+  html += "<th>Total</th></tr></thead><tbody>";
+  for (const p of st.players) {
+    const leader = p.pnx === st.leader ? ' class="leader"' : "";
+    html += `<tr${leader}><td title="${esc(p.name)}">${esc(p.pnx)}</td>`;
+    for (const r of st.rounds) {
+      const star = st.winners[r] === p.pnx;
+      html += `<td${star ? ' class="star"' : ""}>${st.scores[p.pnx][r]}${star ? "*" : ""}</td>`;
+    }
+    html += `<td class="total">${st.totals[p.pnx]}</td></tr>`;
+  }
+  return html + "</tbody>";
+}
+
+function renderGrid() {
+  $("grid").innerHTML = gridHTML(state);
+  $("ruleset").textContent = state.ruleset;
+
+  // Standings live in their own card now, which supplies the heading — this
+  // only fills the list.
+  const disp = Object.fromEntries(state.players.map(p => [p.pnx, p.display]));
+  $("standings").innerHTML = "<ol>" +
+    state.standings.map(s => `<li>${esc(disp[s.pnx])} &mdash; ${s.total}</li>`).join("") + "</ol>";
+  renderEditControls();
+}
+
+// Populate both "Fix a round" controls. Only entered rounds are offered, and
+// the round pickers keep their current selection across a re-render so applying
+// one fix does not bounce you back to another round.
+function renderEditControls() {
+  const entered = state.rounds.filter(r => state.winners[r] !== null);
+  const options = entered.map(r => `<option value="${r}">${r} cards</option>`).join("");
+
+  for (const id of ["editround", "winround"]) {
+    const keep = $(id).value;
+    $(id).innerHTML = options;
+    if (entered.includes(parseInt(keep))) $(id).value = keep;
+  }
+  refreshEditPlayers();
+  refreshWinnerControls();
+}
+
+// "Change a score" never lists the round's winner: a starred player's 0 is
+// fixed by rule, and a starred non-zero score would contradict itself.
+function refreshEditPlayers() {
+  const r = $("editround").value, keep = $("editplayer").value;
+  const listed = state.players.filter(p => p.pnx !== state.winners[r]);
+  $("editplayer").innerHTML =
+    listed.map(p => `<option value="${esc(p.pnx)}">${esc(p.display)} (${esc(p.pnx)})</option>`).join("");
+  // The player picked stays picked. Going back to the first one after every
+  // Apply put a second fix on the wrong player.
+  if (listed.some(p => p.pnx === keep)) $("editplayer").value = keep;
+}
+
+const displayOf = pnx =>
+  (state.players.find(p => p.pnx === pnx) || {}).display || pnx;
+
+// "Change who went out first" lists EVERY player, with the current holder of
+// the 0* preselected. Moving the star leaves the previous holder without a
+// score — the game never recorded one, because the rule forced it to 0 — so
+// this control also asks for that number.
+function refreshWinnerControls() {
+  const r = parseInt($("winround").value);
+  const current = state.winners[r];
+  $("winplayer").innerHTML = state.players.map(p =>
+    `<option value="${esc(p.pnx)}"${p.pnx === current ? " selected" : ""}>${esc(p.display)} (${esc(p.pnx)})</option>`
+  ).join("");
+  $("winoldscore").placeholder = `${displayOf(current)}'s score`;
+  $("winnote").textContent =
+    `${displayOf(current)} has the 0* for the ${r}-card round. Pick who really went out, ` +
+    `then enter what ${displayOf(current)} was actually holding.`;
+}
+
+// ---- Entering a round -----------------------------------------------------
+//
+// What is on its way into a round, until Record round stores it. A round not
+// yet entered and a reopened one keep separate scores: opening an old round to
+// correct it must not disturb what was typed for the new one, or the reverse.
+let fresh = { scores: {}, winner: "" };    // a round not yet entered
+let reopened = { scores: {}, winner: "" }; // a round being corrected
+let form = fresh;                          // whichever is on the screen
+
+const isEntered = r => state.winners[r] !== null;
+const openedRound = () => parseInt($("round").value);
+const scoreBoxes = () => [...$("scoreinputs").querySelectorAll("input")];
+
+// What a box stands for. A box empties when it is tapped (see below) and holds
+// its old score aside until something is typed.
+const scoreIn = inp => inp.value !== "" ? inp.value : (inp.dataset.old || "");
+
+// Carry what is on the screen over a redraw.
+function keepTyped() {
+  form.winner = $("winner").value;
+  for (const inp of scoreBoxes()) form.scores[inp.dataset.pnx] = scoreIn(inp);
+}
+
+// Open the next round to enter. With all eleven in, the last one, as recorded:
+// a second tap on Record round then only stores the same scores again.
+function renderEntry() {
+  const next = state.rounds.find(r => !isEntered(r));
+  say("roundlabel", next ? `— next: ${next} cards` : "— all rounds entered");
+  openRound(next || state.rounds[state.rounds.length - 1]);
+}
+
+function openRound(r) {
+  // Options read "9 cards", not "9" — the card count is what players track.
+  $("round").innerHTML = state.rounds.map(n =>
+    `<option value="${n}">${n} cards${isEntered(n) ? " (entered)" : ""}</option>`).join("");
+  $("round").value = r;
+
+  // An entered round opens as it is on record, the right player out first.
+  // Showing the first player there once moved the 0* when only a score was
+  // being corrected. A round not yet entered has nobody picked.
+  reopened = { scores: {}, winner: isEntered(r) ? state.winners[r] : "" };
+  form = isEntered(r) ? reopened : fresh;
+  $("winner").innerHTML = `<option value="">Pick a player</option>` + state.players.map(p =>
+    `<option value="${esc(p.pnx)}">${esc(p.display)} (${esc(p.pnx)})</option>`).join("");
+  $("winner").value = form.winner;
+  renderDealer();
+  renderScoreInputs();
+}
+
+// After a fix made under "Fix a round": the round that is open may be the one
+// that changed, so draw it again from the record.
+function refreshEntry() {
+  keepTyped();
+  openRound(openedRound());
+}
+
+// One line for a round as it is STORED, in seating order.
+const onRecord = r => `${r} cards: ` + state.players.map(p =>
+  `${p.display} ${state.scores[p.pnx][r]}${state.winners[r] === p.pnx ? "*" : ""}`).join(", ") + ".";
+
+// The dealer rotation now lives in the ENGINE (dealerForRound), so this driver
+// no longer keeps its own copy of the rule.
+//
+// Wording: the engine keys rounds by cards dealt (3..13), but players count
+// rounds 1..11 and think in CARDS, because the hand size sets that round's wild
+// card. So lead with the card count and give the ordinal as context.
+function renderDealer() {
+  const r = parseInt($("round").value);
+  const pnx = sheet.dealerForRound(r);
+  const dealer = state.players.find(p => p.pnx === pnx);
+  $("dealer").textContent =
+    `${dealer.display} deals ${r} cards — round ${r - 2} of ${ROUNDS.length}`;
+}
+
+function renderScoreInputs(focusFirst) {
+  // No boxes until someone is picked: who went out first decides whose they are.
+  const winner = $("winner").value;
+  if (!winner) { $("scoreinputs").innerHTML = ""; return; }
+
+  // Seating order continues from the seat AFTER the winner, wrapping around:
+  // the winner goes out, then the others complete their turns in table order.
+  const seats = state.players.map(p => p.pnx);
+  const w = seats.indexOf(winner);
+  const order = seats.map((_, i) => state.players[(w + 1 + i) % seats.length])
+                     .filter(p => p.pnx !== winner);
+  // RE-RECORDING AN ENTERED ROUND MUST NOT WIPE IT. Every box is prefilled
+  // with what is already on record, so correcting one thing cannot silently
+  // zero everything else.
+  //
+  // The one exception is the player who was previously marked as the winner.
+  // Their 0 is a RULE (winners score 0), not a measurement of what they were
+  // holding — so when the asterisk moves to someone else, that 0 is the one
+  // number the game never actually captured. Their box is left EMPTY and
+  // flagged, because it must be supplied rather than inherited.
+  const r = openedRound();
+  $("scoreinputs").innerHTML = order.map(p => {
+    const mustSupply = isEntered(r) && p.pnx === state.winners[r];
+    const recorded = isEntered(r) && !mustSupply ? state.scores[p.pnx][r] : "";
+    const value = p.pnx in form.scores ? form.scores[p.pnx] : recorded;
+    const note = mustSupply
+      ? ` <span class="muted">&mdash; was marked out; enter their score</span>` : "";
+    return `<div class="scorerow"><span>${esc(p.display)} (${esc(p.pnx)})${note}</span>
+     <input type="number" min="0" placeholder="0" inputmode="numeric"
+            data-pnx="${esc(p.pnx)}" value="${value}"></div>`;
+  }).join("");
+
+  const inputs = scoreBoxes();
+  inputs.forEach((inp, i) => {
+    // TYPING REPLACES, IT NEVER APPENDS. iOS Safari ignores select() on number
+    // inputs, so a box empties when it is tapped, shows its old score in gray,
+    // and gets it back if nothing is typed. 7 and then 5 once became 75.
+    // Junk in a box ("-", "1e": a real keyboard can type it) reads as empty.
+    // It is no score to go back to, and it stays in the box when the box is
+    // left, for Record round to refuse.
+    inp.addEventListener("focus", () => {
+      if (!inp.validity.badInput) inp.dataset.old = inp.value;
+      inp.placeholder = inp.dataset.old || "0";
+      inp.value = "";
+    });
+    inp.addEventListener("blur", () => {
+      if (!inp.validity.badInput) inp.value = scoreIn(inp);
+      inp.placeholder = "0";
+    });
+    // Enter hops to the next box; on the last box, Enter records the round.
+    inp.addEventListener("keydown", ev => {
+      if (ev.key !== "Enter") return;
+      ev.preventDefault();
+      if (i + 1 < inputs.length) inputs[i + 1].focus();
+      else $("record").click();
+    });
+  });
+  // Focus the first EMPTY box. On a fresh round that is the first player; on a
+  // re-record it is the ex-winner's box — exactly the one needing a value.
+  if (focusFirst) inputs.find(i => i.value === "")?.focus();
+}
+
+function show() {
+  $("setup").classList.toggle("hidden", state.active);
+  $("sheet").classList.toggle("hidden", !state.active);
+  $("standingscard").classList.toggle("hidden", !state.active);
+  $("entry").classList.toggle("hidden", !state.active);
+  // The saved-games card is never hidden — only collapsed while a game is on
+  // screen, so the history stays one tap away mid-game. Set only when the
+  // active/inactive state actually CHANGES: show() also runs after every
+  // recorded round, and forcing it closed there would snap the panel shut
+  // under someone who had just opened it.
+  if (prevActive !== state.active) {
+    $("savedwrap").open = !state.active;
+    prevActive = state.active;
+  }
+  loadSavedGames();
+  if (state.active) {
+    renderGrid(); renderEntry();
+    lastNames = state.players.map(p => p.name);  // remember for a rematch
+  }
+}
+
+// ---- Saved games (list / view / delete / rematch) -------------------------
+
+let lastNames = [];   // the roster of the game most recently on screen
+
+// Read every saved game out of localStorage. The port of the server's
+// /api/games route: a corrupt entry is reported, never allowed to break the list.
+function savedGames() {
+  return listGameKeys().map(key => {
+    try {
+      const data = JSON.parse(localStorage.getItem(key));
+      return {
+        file: key,
+        created: data.created || "?",
+        label: data.label || "",
+        players: data.players.map(p => p.pnx),
+        names: data.players.map(p => p.player_id),
+      };
+    } catch (e) {
+      return { file: key, error: e.message };
+    }
+  });
+}
+
+function loadSavedGames() {
+  try {
+    const games = savedGames();
+    renderGameList(games);
+    // Rematch convenience: an empty names box is pre-filled with the roster
+    // of the last game (this session's, or the newest saved game). Only between
+    // games — mid-game this runs too, and must not touch the setup form.
+    if (!state.active && !$("names").value.trim()) {
+      const fill = lastNames.length ? lastNames
+        : (games.length ? games[games.length - 1].names || [] : []);
+      if (fill.length) {
+        $("names").value = fill.join("\n");
+        $("prefillmsg").textContent = "Pre-filled with the last game's players — edit freely.";
+      }
+    }
+  } catch (e) { err(e.message); }
+}
+
+function renderGameList(games) {
+  if (!games.length) {
+    $("gamelist").textContent = "No saved games yet.";
+    return;
+  }
+  $("gamelist").innerHTML = games.map(g => g.error
+    ? `<div class="row" style="margin:.25rem 0">${g.file} &mdash; unreadable (${esc(g.error)})</div>`
+    : `<div class="row" style="margin:.25rem 0">
+         <button class="quiet" data-view="${g.file}">View</button>
+         <button class="quiet" data-del="${g.file}">Delete</button>
+         <span>${g.file} &nbsp;|&nbsp; ${esc(g.created)} &nbsp;|&nbsp; ${esc(g.label || "(no label)")} &nbsp;|&nbsp; ${esc(g.players.join(", "))}</span>
+       </div>`).join("");
+}
+
+$("gamelist").onclick = ev => {
+  const view = ev.target.dataset?.view, del = ev.target.dataset?.del;
+  err();
+  try {
+    if (view) {
+      const g = snapshot(loadGame(view));
+      viewedNames = g.players.map(p => p.name);
+      $("viewertitle").textContent = view;
+      $("viewergrid").innerHTML = gridHTML(g);
+      $("viewerruleset").textContent = g.ruleset;
+      $("viewer").classList.remove("hidden");
+    } else if (del) {
+      if (!confirm(`Really delete ${del}?`)) return;
+      deleteGame(del);
+      renderGameList(savedGames());
+      $("viewer").classList.add("hidden");
+    }
+  } catch (e) { err(e.message); }
+};
+
+let viewedNames = [];
+$("closeviewer").onclick = () => $("viewer").classList.add("hidden");
+$("rematch").onclick = () => {
+  $("names").value = viewedNames.join("\n");
+  $("prefillmsg").textContent = "Players copied from the viewed game.";
+  $("names").scrollIntoView({ behavior: "smooth" });
+};
+
+$("start").onclick = () => {
+  err();
+  for (const id of ["savemsg", "entryerr", "entrymsg", "fixerr", "fixmsg"]) say(id, "");
+  const names = $("names").value.split("\n").map(s => s.trim()).filter(Boolean);
+  const ace = $("ace").value;
+  try {
+    sheet = ScoreSheet.fromNames(names, Ruleset.fromChoice(parseInt(ace), ace === "10both"));
+    savedAs = null;
+    fresh = { scores: {}, winner: "" };
+    state = snapshot(sheet);
+    const trouble = keepGame();
+    show();
+    say("entryerr", trouble);
+  } catch (e) { err(e.message); }
+};
+
+// EVERY CHANGE TO THE GAME ENDS HERE: it goes onto the phone, so a force-quit
+// loses nothing that was recorded. The eleventh round saves the finished game,
+// once; a fix after that is written into the game that was saved. If the phone
+// refuses, the game goes on in memory, and the returned text says so.
+function keepGame() {
+  try {
+    if (savedAs) updateSavedGame(savedAs, sheet);
+    else if (enteredRounds(sheet).length === ROUNDS.length) {
+      savedAs = saveGame(sheet);
+      say("savemsg", `Game complete — saved as ${savedAs}`);
+    }
+    storeCurrent(sheet, savedAs);
+    return "";
+  } catch (e) {
+    return `This phone could not store the game (${e.message}). Keep this page open.`;
+  }
+}
+
+$("winner").onchange = () => {
+  say("entryerr", "");
+  keepTyped();
+  renderScoreInputs(true);
+};
+// The score boxes belong to the SELECTED round, so changing the round must
+// rebuild them — otherwise they would still show the previous round's data.
+$("round").onchange = () => {
+  say("entryerr", "");
+  keepTyped();
+  openRound(openedRound());
+};
+$("editround").onchange = refreshEditPlayers;
+$("winround").onchange = refreshWinnerControls;
+
+// A score is a whole number, 0 or more. Checked before anything is stored, so
+// a bad one can't leave a round half changed.
+const isScore = text => /^\d+$/.test(text);
+
+// After either kind of fix: store it, draw everything again, and say what is
+// on record now. The line about the last recorded round goes, since the fix
+// may have made it untrue.
+function fixed(r) {
+  state = snapshot(sheet);
+  const trouble = keepGame();
+  renderGrid();
+  refreshEntry();
+  say("entrymsg", "");
+  say("fixerr", trouble);
+  say("fixmsg", `Fixed. ${onRecord(r)}`);
+}
+
+$("applyedit").onclick = () => {
+  say("fixerr", ""); say("fixmsg", "");
+  const r = parseInt($("editround").value), score = $("editscore").value;
+  if (!isScore(score)) { say("fixerr", "Type the new score first: a whole number, 0 or more."); return; }
+  try {
+    sheet.setScore($("editplayer").value, r, parseInt(score));
+    $("editscore").value = "";
+    fixed(r);
+  } catch (e) { say("fixerr", e.message); }
+};
+
+// Move the 0* to whoever actually went out, and give the previous holder the
+// score they were really carrying. setWinner zeroes the new winner and moves
+// the star; setScore then supplies the fact the game never had. This is the
+// exact sequence proved by TestWinnerCorrection in both test suites.
+$("applywinner").onclick = () => {
+  say("fixerr", ""); say("fixmsg", "");
+  const r = parseInt($("winround").value);
+  const newWinner = $("winplayer").value;
+  const oldWinner = state.winners[r];
+
+  if (newWinner === oldWinner) {
+    say("fixerr", `${displayOf(oldWinner)} already has the 0* for the ${r}-card round.`);
+    return;
+  }
+  if (!isScore($("winoldscore").value)) {
+    say("fixerr", `Enter what ${displayOf(oldWinner)} was holding in the ${r}-card round first.`);
+    return;
+  }
+  try {
+    sheet.setWinner(r, newWinner);
+    sheet.setScore(oldWinner, r, parseInt($("winoldscore").value));
+    $("winoldscore").value = "";
+    fixed(r);
+  } catch (e) { say("fixerr", e.message); }
+};
+
+$("record").onclick = () => {
+  say("entryerr", "");
+  const r = openedRound(), winner = $("winner").value;
+  // Also what a second quick tap meets: the next round has nobody picked yet,
+  // so it can no longer be recorded as zeros for everyone.
+  if (!winner) { say("entryerr", `Pick who went out first, for ${r} cards.`); return; }
+
+  const boxes = scoreBoxes();
+  const notWhole = inp => `${displayOf(inp.dataset.pnx)}'s score must be a whole number, 0 or more.`;
+  // Junk reads as empty. Refused here, or it would pass for an empty box, or
+  // for the old score.
+  const junk = boxes.find(inp => inp.validity.badInput);
+  if (junk) { say("entryerr", notWhole(junk)); return; }
+  const empty = boxes.filter(inp => scoreIn(inp) === "");
+  if (empty.length) {
+    const who = empty.map(inp => displayOf(inp.dataset.pnx)).join(", ");
+    if (!confirm(`No score for ${who}. Record 0?`)) { empty[0].focus(); return; }
+  }
+  const scores = {};
+  for (const inp of boxes) {
+    const text = scoreIn(inp) || "0";
+    if (!isScore(text)) { say("entryerr", notWhole(inp)); return; }
+    scores[inp.dataset.pnx] = parseInt(text);
+  }
+  try {
+    sheet.recordRound(r, scores, winner);
+    if (form === fresh) fresh = { scores: {}, winner: "" };
+    state = snapshot(sheet);
+    const trouble = keepGame();
+    show();
+    const next = state.rounds.find(n => !isEntered(n));
+    say("entrymsg", `Recorded ${onRecord(r)} ${next ? `Next: ${next} cards.` : "All rounds are in."}`);
+    say("entryerr", trouble);
+  } catch (e) { say("entryerr", e.message); }
+};
+
+$("save").onclick = () => {
+  err();
+  try {
+    $("savemsg").textContent = `Saved as ${saveGame(sheet)}`;
+  } catch (e) { err(e.message); }
+};
+
+$("newgame").onclick = () => {
+  // A phone that refuses storage must not hold the table in the old game.
+  let trouble = "";
+  try { clearCurrent(); }
+  catch (e) { trouble = `This phone could not remove the stored game (${e.message}). It may come back at the next opening.`; }
+  sheet = null;
+  state = { active: false, rounds: ROUNDS };
+  // Keep the roster: the same crowd usually plays again. The box is fully
+  // editable, so dropping or adding a player is one line of typing.
+  $("names").value = lastNames.join("\n");
+  $("prefillmsg").textContent = lastNames.length
+    ? "Pre-filled with the last game's players — edit freely." : "";
+  $("savemsg").textContent = "";
+  show();
+  if (trouble) err(trouble);
+};
+
+// Build stamp. document.lastModified is a LOCAL-time string, so no timezone
+// conversion is needed — it already reads in the phone's own clock.
+(() => {
+  const when = new Date(document.lastModified);
+  $("build").textContent = isNaN(when.getTime()) ? "" :
+    "build " + when.toLocaleString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+      hour: "2-digit", minute: "2-digit",
+    });
+})();
+
+// Go straight back to the game in progress, if this phone holds one.
+state = { active: false, rounds: ROUNDS };
+let damaged = "";
+try {
+  const held = restoreCurrent();
+  if (held) {
+    ({ sheet, savedAs } = held);
+    state = snapshot(sheet);
+  }
+} catch (e) {
+  damaged = `The game in progress could not be read back (${e.message}). Saved games are not affected.`;
+}
+show();
+err(damaged);
+</script>
+
+<!-- The phone's own copy (sw.js). IN A BLOCK OF ITS OWN ON PURPOSE: if the app
+     above ever breaks on a phone, this still runs and fetches the repaired
+     version. Nothing here waits for the network, and a browser that has no
+     service workers, or the page opened from Finder, works as before. -->
+<script>
+addEventListener("load", async () => {
+  try {
+    const reg = await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    document.getElementById("offline").textContent = " · ready offline";
+    navigator.storage?.persist?.();
+    // Is there a new sw.js? Fails when there is no signal, and so ends here.
+    await reg.update();
+    // A new one fetches every file as it installs. Otherwise ask for them.
+    if (!reg.installing) reg.active.postMessage("refresh");
+  } catch (e) { console.info("No update now:", e.message); }
+});
+</script>
+</body>
+</html>
