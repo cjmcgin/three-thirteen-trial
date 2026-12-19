@@ -738,7 +738,21 @@ $("record").onclick = () => {
 $("save").onclick = () => {
   err();
   try {
-    $("savemsg").textContent = `Saved as ${saveGame(sheet)}`;
+    // A FINISHED GAME HAS ONE SAVED COPY. This button once made one more at
+    // every tap, and its name is one letter from "Saved games", just below it.
+    if (savedAs && listGameKeys().includes(savedAs)) {
+      say("savemsg", `Already saved as ${savedAs}`);
+      return;
+    }
+    const key = saveGame(sheet);
+    say("savemsg", `Saved as ${key}`);
+    renderGameList(savedGames());
+    // A finished game that had no copy (the phone was full, or its copy was
+    // deleted) now has this one, so a later fix goes into it.
+    if (enteredRounds(sheet).length === ROUNDS.length) {
+      savedAs = key;
+      storeCurrent(sheet, savedAs);
+    }
   } catch (e) { err(e.message); }
 };
 
